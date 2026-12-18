@@ -3,8 +3,12 @@
   "version": "1.0.0",
   "description": "nodejs",
   "main": "index.js",
+  "engines": { "node": ">=20" },
   "scripts": {
     "build:deploy": "python3 scripts/build-deploy.py",
+    "sync:opencode": "python3 scripts/sync-opencode.py",
+    "opencode": "node opencode-cli.js",
+    "test:opencode": "node tests/opencode-native.mjs",
     "test": "node --test tests/*.test.js",
     "start": "node index.js",
     "directadmin": "node directadmin.js"

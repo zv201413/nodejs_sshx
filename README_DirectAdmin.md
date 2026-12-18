@@ -67,7 +67,7 @@
 
 ### 启用方法
 
-1. 前端勾选 DirectAdmin 模式后，在「配置与部署 → 运行设置」填写 **ttyd 终端凭证**
+1. 前端勾选 DirectAdmin 模式后，在「协议与端口 → 网页终端」填写 **ttyd 登录凭据**
 2. 填写格式：`端口:用户名:密码`（如 `7879:admin:123456`）
 3. 生成配置会自动包含 `paper-ttyd=true` 和 `ttyd-credential`
 

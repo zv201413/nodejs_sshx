@@ -10,12 +10,28 @@ require('dotenv').config();
 const { promisify } = require('util');
 const exec = promisify(require('child_process').exec);
 const execFile = promisify(require('child_process').execFile);
-const { execSync } = require('child_process');
-const { createLogGuard, mirrorConsole } = require('./log-limit');
-const { createRuntimeFiles, createKomariEnv } = require('./runtime-files');
-const { ensureTlsCertificate } = require('./tls-cert');
-const { createHyp2pService } = require('./hyp2p');
-const { buildTlsNode, makeIosSubscription, buildSingboxConfig, subscriptionFiles, registerSubscriptionRoutes } = require('./tls-links');
+const { execSync, spawn } = require('child_process');
+const { pipeline } = require('node:stream/promises');
+
+function loadOptionalModule(filename, fallback) {
+  let modulePath;
+  try {
+    modulePath = require.resolve(`./${filename}`);
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    console.warn(`[启动] 缺少 ${filename}，${fallback}`);
+    return null;
+  }
+  return require(modulePath);
+}
+
+const logLimit = loadOptionalModule('log-limit.js', '日志输出到控制台');
+const runtime = loadOptionalModule('runtime-files.js', '仅启动 HTTP 服务，跳过托管组件和探针');
+const tlsCert = loadOptionalModule('tls-cert.js', '跳过依赖本地证书的节点和 Hysteria2 P2P');
+const tlsLinks = loadOptionalModule('tls-links.js', '保留基础订阅，跳过本地证书节点链接和 TLS 订阅附件');
+const hyp2pModule = runtime && tlsCert && loadOptionalModule('hyp2p.js', '跳过 Hysteria2 P2P');
+const startup = runtime && loadOptionalModule('startup-command.js', '跳过附加启动命令和 OpenCode');
+const opencode = startup && loadOptionalModule('opencode-service.js', '跳过 OpenCode');
 
 // /proc-based process management (fallback when pgrep/pkill unavailable)
 function findPids(name) {
@@ -259,28 +275,73 @@ if (!fs.existsSync(FILE_PATH)) {
 } else {
   console.log(`${FILE_PATH} already exists`);
 }
-const logGuard = createLogGuard(FILE_PATH, LOG_MAX_MB);
-const runtimeFiles = createRuntimeFiles(FILE_PATH);
-mirrorConsole(logGuard, 'runtime.log');
-console.log(`📜 单个运行日志上限: ${logGuard.maxMB} MB`);
-const hyp2p = createHyp2pService({
+const childLogs = new Map();
+const logGuard = logLimit?.createLogGuard(FILE_PATH, LOG_MAX_MB) ?? {
+  append(_name, chunk) {
+    process.stdout.write(chunk);
+  },
+  spawn(command, name) {
+    const child = spawn(command, { shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // SSHX 和临时 Argo 从子进程输出提取链接。
+    const log = { tail: '' };
+    childLogs.set(name, log);
+    const record = chunk => {
+      log.tail = (log.tail + chunk.toString()).slice(-16 * 1024);
+      process.stdout.write(chunk);
+    };
+    child.stdout.on('data', record);
+    child.stderr.on('data', record);
+    child.on('error', error => console.error(`[${name}] ${error.message}`));
+    child.unref();
+    return child;
+  },
+};
+if (logLimit) {
+  logLimit.mirrorConsole(logGuard, 'runtime.log');
+  console.log(`📜 单个运行日志上限: ${logGuard.maxMB} MB`);
+}
+
+function readChildLog(name) {
+  if (!logLimit) return childLogs.get(name)?.tail;
+  try {
+    return fs.readFileSync(path.join(FILE_PATH, name), 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+const runtimeFiles = runtime?.createRuntimeFiles(FILE_PATH);
+const hyp2p = hyp2pModule?.createHyp2pService({
   directory: FILE_PATH, getConfig, runtimeFiles, logGuard,
   download: async (url, filename) => {
     const response = await axios.get(url, { responseType: 'stream', timeout: 120000 });
-    await promisify(require('stream').pipeline)(response.data, fs.createWriteStream(filename, { flags: 'wx', mode: 0o700 }));
+    await pipeline(response.data, fs.createWriteStream(filename, { flags: 'wx', mode: 0o700 }));
   },
 });
+const startupService = startup?.createStartupService({ directory: FILE_PATH, serverRoot: __dirname, getConfig, logGuard });
+const opencodeService = opencode?.createOpenCodeService({ directory: FILE_PATH, serverRoot: __dirname, getConfig, logGuard });
+const managedServices = [hyp2p, startupService, opencodeService].filter(Boolean);
 for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.once(signal, () => { hyp2p.stop().finally(() => process.exit(0)); });
+  process.once(signal, () => {
+    Promise.allSettled(managedServices.map(service => service.stop())).finally(() => process.exit(0));
+  });
 }
-process.once('exit', () => { hyp2p.stop(); });
+process.once('exit', () => managedServices.forEach(service => service.stop()));
 
 let privateKey = '';
 let publicKey = '';
 let sshxUrl = '';
 let tlsCertificate = null;
 let subscriptionSnapshot = null;
-registerSubscriptionRoutes(app, SUB_PATH, () => subscriptionSnapshot);
+if (tlsLinks) {
+  tlsLinks.registerSubscriptionRoutes(app, SUB_PATH, () => subscriptionSnapshot);
+} else {
+  app.get(`/${SUB_PATH}`, (_req, res) => {
+    if (!subscriptionSnapshot) return res.status(503).send('节点尚未生成，请稍后重试');
+    res.type('text/plain').set('Cache-Control', 'no-store');
+    res.send(Buffer.from(subscriptionSnapshot.desktop).toString('base64'));
+  });
+}
 
 // 生成随机6位字符函数
 function generateRandomName() {
@@ -305,7 +366,6 @@ let webPath = path.join(FILE_PATH, webRandomName);
 let botPath = path.join(FILE_PATH, botRandomName);
 let subPath = path.join(FILE_PATH, 'sub.txt');
 let listPath = path.join(FILE_PATH, 'list.txt');
-let bootLogPath = path.join(FILE_PATH, 'boot.log');
 let configPath = path.join(FILE_PATH, 'config.json');
 
 function deleteNodes() {
@@ -422,48 +482,56 @@ function getSystemArchitecture() {
 }
 
 // 下载对应系统架构的依赖文件
-function downloadFile(fileName, fileUrl, callback) {
+async function downloadFile(fileName, fileUrl) {
   runtimeFiles.register(fileName);
   const filePath = path.join(FILE_PATH, fileName);
-  const writer = fs.createWriteStream(filePath);
+  const response = await axios({ method: 'get', url: fileUrl, responseType: 'stream' });
+  try {
+    await pipeline(response.data, fs.createWriteStream(filePath));
+  } catch (error) {
+    await fs.promises.unlink(filePath).catch(() => {});
+    throw error;
+  }
+  console.log(`Download ${fileName} successfully`);
+}
 
-  axios({
-    method: 'get',
-    url: fileUrl,
-    responseType: 'stream',
-  })
-    .then(response => {
-      response.data.pipe(writer);
+function isArgoEnabled() {
+  return DISABLE_ARGO !== 'true' && DISABLE_ARGO !== true;
+}
 
-      writer.on('finish', () => {
-        writer.close();
-        console.log(`Download ${fileName} successfully`);
-        callback(null, fileName);
-      });
+function getDirectProxyPorts() {
+  return {
+    realityPort: isValidPort(PAPER_REALITY_PORT) ? PAPER_REALITY_PORT : REALITY_PORT,
+    hy2Port: isValidPort(PAPER_HY2_PORT) ? PAPER_HY2_PORT : (isValidPort(HY2_PORT) ? HY2_PORT : ''),
+    tuicPort: isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : (isValidPort(TUIC_PORT) ? TUIC_PORT : ''),
+    s5Port: isValidPort(S5_PORT) ? S5_PORT : '',
+    anytlsPort: isValidPort(ANYTLS_PORT) ? ANYTLS_PORT : '',
+    anyrealityPort: isValidPort(ANYREALITY_PORT) ? ANYREALITY_PORT : '',
+  };
+}
 
-      writer.on('error', err => {
-        fs.unlink(filePath, () => { });
-        const errorMessage = `Download ${fileName} failed: ${err.message}`;
-        console.error(errorMessage); // 下载失败时输出错误消息
-        callback(errorMessage);
-      });
-    })
-    .catch(err => {
-      const errorMessage = `Download ${fileName} failed: ${err.message}`;
-      console.error(errorMessage); // 下载失败时输出错误消息
-      callback(errorMessage);
-    });
+function needsSingBoxCore() {
+  const ports = getDirectProxyPorts();
+  return isArgoEnabled()
+    || isValidPort(ports.realityPort)
+    || Boolean(tlsCertificate && isValidPort(ports.hy2Port))
+    || Boolean(tlsCertificate && isValidPort(ports.tuicPort))
+    || isValidPort(ports.s5Port)
+    || Boolean(tlsCertificate && isValidPort(ports.anytlsPort))
+    || isValidPort(ports.anyrealityPort);
 }
 
 // 下载并运行依赖文件
 async function downloadFilesAndRun() {
   const architecture = getSystemArchitecture();
-  const filesToDownload = getFilesForArchitecture(architecture);
-
-  if (filesToDownload.length === 0) {
-    console.log(`Can't find a file for the current architecture`);
-    return;
-  }
+  const argoEnabled = isArgoEnabled();
+  const needSingBox = needsSingBoxCore();
+  const needNezha = Boolean(NEZHA_SERVER && NEZHA_KEY);
+  const filesToDownload = getFilesForArchitecture(architecture, {
+    needSingBox,
+    needArgo: argoEnabled,
+    needNezha,
+  });
 
   // 修改文件名映射为使用随机名称
   const renamedFiles = filesToDownload.map(file => {
@@ -482,44 +550,34 @@ async function downloadFilesAndRun() {
     return { ...file, fileName: newFileName };
   });
 
-  const downloadPromises = renamedFiles.map(fileInfo => {
-    return new Promise((resolve, reject) => {
-      downloadFile(fileInfo.fileName, fileInfo.fileUrl, (err, fileName) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(fileName);
+  if (renamedFiles.length > 0) {
+    try {
+      await Promise.all(renamedFiles.map(({ fileName, fileUrl }) => downloadFile(fileName, fileUrl)));
+    } catch (err) {
+      console.error('Error downloading files:', err);
+      return;
+    }
+
+    // 授权文件
+    function authorizeFiles(filePaths) {
+      const newPermissions = 0o775;
+      filePaths.forEach(relativeFilePath => {
+        const absoluteFilePath = path.join(FILE_PATH, relativeFilePath);
+        if (fs.existsSync(absoluteFilePath)) {
+          fs.chmod(absoluteFilePath, newPermissions, (err) => {
+            if (err) {
+              console.error(`Empowerment failed for ${absoluteFilePath}: ${err}`);
+            } else {
+              console.log(`Empowerment success for ${absoluteFilePath}: ${newPermissions.toString(8)}`);
+            }
+          });
         }
       });
-    });
-  });
-
-  try {
-    await Promise.all(downloadPromises); // 等待所有文件下载完成
-  } catch (err) {
-    console.error('Error downloading files:', err);
-    return;
+    }
+    authorizeFiles(renamedFiles.map(file => file.fileName));
+  } else {
+    console.log('ℹ️ 未启用代理核心、Argo 隧道与哪吒探针，跳过核心组件下载');
   }
-
-  // 授权文件
-  function authorizeFiles(filePaths) {
-    const newPermissions = 0o775;
-    filePaths.forEach(relativeFilePath => {
-      const absoluteFilePath = path.join(FILE_PATH, relativeFilePath);
-      if (fs.existsSync(absoluteFilePath)) {
-        fs.chmod(absoluteFilePath, newPermissions, (err) => {
-          if (err) {
-            console.error(`Empowerment failed for ${absoluteFilePath}: ${err}`);
-          } else {
-            console.log(`Empowerment success for ${absoluteFilePath}: ${newPermissions.toString(8)}`);
-          }
-        });
-      }
-    });
-  }
-  // 修改授权文件列表以使用随机名称
-  const filesToAuthorize = NEZHA_PORT ? [npmRandomName, webRandomName, botRandomName] : [phpRandomName, webRandomName, botRandomName];
-  authorizeFiles(filesToAuthorize);
 
   // 检测哪吒是否开启TLS
   const port = NEZHA_SERVER.includes(':') ? NEZHA_SERVER.split(':').pop() : '';
@@ -527,7 +585,7 @@ async function downloadFilesAndRun() {
   const nezhatls = tlsPorts.has(port) ? 'true' : 'false';
 
   //运行ne-zha
-  if (NEZHA_SERVER && NEZHA_KEY) {
+  if (needNezha) {
     if (!NEZHA_PORT) {
       // 生成 config.yaml
       const configYaml = `
@@ -555,34 +613,35 @@ uuid: ${UUID}`;
     }
   }
   
-  // 生成 reality-keypair
-  const keyFilePath = path.join(FILE_PATH, 'key.txt');
+  if (needSingBox) {
+    // 生成 reality-keypair
+    const keyFilePath = path.join(FILE_PATH, 'key.txt');
 
-  if (fs.existsSync(keyFilePath)) {
-    const content = fs.readFileSync(keyFilePath, 'utf8');
-    const privateKeyMatch = content.match(/PrivateKey:\s*(.*)/);
-    const publicKeyMatch = content.match(/PublicKey:\s*(.*)/);
-  
-    privateKey = privateKeyMatch ? privateKeyMatch[1] : '';
-    publicKey = publicKeyMatch ? publicKeyMatch[1] : '';
-  
-    if (!privateKey || !publicKey) {
-      console.error('Failed to extract privateKey or publicKey from key.txt.');
-      return;
-    }
-  
-console.log('Private Key: [redacted]');
-    console.log('Public Key:', publicKey);
-
-  } else {
-    let stdout;
-    try {
-      ({ stdout } = await execFile(path.join(FILE_PATH, webRandomName), ['generate', 'reality-keypair']));
-    } catch (err) {
-      console.error(`Error generating reality-keypair: ${err.message}`);
-      return;
-    }
+    if (fs.existsSync(keyFilePath)) {
+      const content = fs.readFileSync(keyFilePath, 'utf8');
+      const privateKeyMatch = content.match(/PrivateKey:\s*(.*)/);
+      const publicKeyMatch = content.match(/PublicKey:\s*(.*)/);
     
+      privateKey = privateKeyMatch ? privateKeyMatch[1] : '';
+      publicKey = publicKeyMatch ? publicKeyMatch[1] : '';
+    
+      if (!privateKey || !publicKey) {
+        console.error('Failed to extract privateKey or publicKey from key.txt.');
+        return;
+      }
+    
+      console.log('Private Key: [redacted]');
+      console.log('Public Key:', publicKey);
+
+    } else {
+      let stdout;
+      try {
+        ({ stdout } = await execFile(path.join(FILE_PATH, webRandomName), ['generate', 'reality-keypair']));
+      } catch (err) {
+        console.error(`Error generating reality-keypair: ${err.message}`);
+        return;
+      }
+      
       const privateKeyMatch = stdout.match(/PrivateKey:\s*(.*)/);
       const publicKeyMatch = stdout.match(/PublicKey:\s*(.*)/);
     
@@ -597,16 +656,18 @@ console.log('Private Key: [redacted]');
       // Save keys to key.txt
       fs.writeFileSync(keyFilePath, `PrivateKey: ${privateKey}\nPublicKey: ${publicKey}\n`, 'utf8');
     
-console.log('Private Key: [redacted]');
+      console.log('Private Key: [redacted]');
       console.log('Public Key:', publicKey);
-
+    }
+  } else {
+    console.log('ℹ️ Argo 与直连代理端口均未启用，跳过下载与启动 sing-box');
   }
   await continueExecution();
 
   async function continueExecution() {
 
-    // 确保 privateKey 和 publicKey 已经被正确赋值
-    if (!privateKey || !publicKey) {
+    // 确保 privateKey 和 publicKey 已经被正确赋值（仅启用 sing-box 时需要）
+    if (needSingBox && (!privateKey || !publicKey)) {
       console.error('PrivateKey or PublicKey is missing, retrying...');
       return;
     }
@@ -684,8 +745,8 @@ async function detectNetworkStack() {
     return { endpoint: '2606:4700:d0::a29f:c001', strategy: 'prefer_ipv6' };
 }
 
-// 如果启用了WARP
-if (WARP_MODE === 'warp' || (WARP_MODE !== 'direct' && WARP_MODE !== '')) {
+// 如果启用了WARP（仅在需要 sing-box 时执行网络检测）
+if (needSingBox && (WARP_MODE === 'warp' || (WARP_MODE !== 'direct' && WARP_MODE !== ''))) {
     const netInfo = await detectNetworkStack();
     warpEndpoint = netInfo.endpoint;
     warpDomainStrategy = netInfo.strategy;
@@ -807,7 +868,7 @@ config = {
 "level": "error",
 "timestamp": true
 },
-"inbounds": [
+"inbounds": argoEnabled ? [
 {
 "tag": `${argoInboundType}-ws-in`,
 "type": argoInboundType,
@@ -827,7 +888,7 @@ config = {
           "early_data_header_name": "Sec-WebSocket-Protocol"
         }
       }
-    ],
+    ] : [],
     "endpoints": warpOutConfig ? [warpOutConfig] : [],
     "outbounds": [
       {
@@ -878,7 +939,7 @@ const actualTUICPort = isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_POR
 
     // Hysteria2配置
     try {
-      if (isValidPort(actualHY2Port)) {
+      if (tlsCertificate && isValidPort(actualHY2Port)) {
         config.inbounds.push({
           "tag": "hysteria-in",
           "type": "hysteria2",
@@ -904,7 +965,7 @@ const actualTUICPort = isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_POR
 
     // TUIC配置
     try {
-      if (isValidPort(actualTUICPort)) {
+      if (tlsCertificate && isValidPort(actualTUICPort)) {
         config.inbounds.push({
           "tag": "tuic-in",
           "type": "tuic",
@@ -951,7 +1012,7 @@ const actualTUICPort = isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_POR
 
     // AnyTLS配置
     try {
-      if (isValidPort(ANYTLS_PORT)) {
+      if (tlsCertificate && isValidPort(ANYTLS_PORT)) {
         config.inbounds.push({
           "tag": "anytls-in",
           "type": "anytls",
@@ -1006,6 +1067,7 @@ const actualTUICPort = isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_POR
     }
 
     // 检测YouTube可访问性并智能配置出站规则
+    if (needSingBox) {
     try {
       // console.log(`YT_WARPOUT environment variable is set to: ${YT_WARPOUT}`);
       let isYouTubeAccessible = true;
@@ -1090,6 +1152,7 @@ const actualTUICPort = isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_POR
     }
 
     fs.writeFileSync(path.join(FILE_PATH, 'config.json'), JSON.stringify(config, null, 2));
+    }
 
     // 运行ne-zha
     let NEZHA_TLS = '';
@@ -1123,14 +1186,16 @@ const actualTUICPort = isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_POR
     }
 
     // 运行sbX
-    // 修改执行命令以使用随机文件名
-    const command1 = `nohup ${path.join(FILE_PATH, webRandomName)} run -c ${path.join(FILE_PATH, 'config.json')} >/dev/null 2>&1 &`;
-    try {
-      await execPromise(command1);
-      console.log('web is running');
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    } catch (error) {
-      console.error(`web running error: ${error}`);
+    if (needSingBox) {
+      // 修改执行命令以使用随机文件名
+      const command1 = `nohup ${path.join(FILE_PATH, webRandomName)} run -c ${path.join(FILE_PATH, 'config.json')} >/dev/null 2>&1 &`;
+      try {
+        await execPromise(command1);
+        console.log('web is running');
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      } catch (error) {
+        console.error(`web running error: ${error}`);
+      }
     }
 
 // 运行cloud-fared
@@ -1140,7 +1205,6 @@ if (DISABLE_ARGO !== 'true' && DISABLE_ARGO !== true) {
       console.error('致命错误: Argo端口无效，无法启动隧道! actualArgoPort=', actualArgoPort);
     } else {
       let args;
-      const sbLogPath = path.join(FILE_PATH, 'boot.log');
 
       if (ARGO_AUTH.match(/^[A-Z0-9a-z=]{120,250}$/)) {
         args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --loglevel info run --token ${ARGO_AUTH}`;
@@ -1182,9 +1246,8 @@ if (enableSSHX) {
     console.log('SSHX 正在启动...');
     await new Promise((resolve) => setTimeout(resolve, 5000));
 
-    const sshxLogFile = path.join(FILE_PATH, 'sshx.log');
-    if (fs.existsSync(sshxLogFile)) {
-      const content = fs.readFileSync(sshxLogFile, 'utf-8');
+    const content = readChildLog('sshx.log');
+    if (content) {
       const match = content.match(/https:\/\/sshx\.io\/s\/[a-zA-Z0-9]+#[a-zA-Z0-9]+/);
       if (match) {
         sshxUrl = match[0];
@@ -1210,7 +1273,8 @@ if (enableTTYD) {
     const ttydRandomName = generateRandomName();
     const ttydBotRandomName = generateRandomName();
     const ttydLogName = generateRandomName();
-    [ttydRandomName, ttydBotRandomName, ttydLogName + '_ttyd.log', ttydLogName + '_argo.log'].forEach(name => runtimeFiles.register(name));
+    runtimeFiles.register(ttydLogName + '_ttyd.log');
+    runtimeFiles.register(ttydLogName + '_argo.log');
 
     const architecture = getSystemArchitecture();
     const ttydUrl = architecture === 'arm'
@@ -1222,15 +1286,8 @@ if (enableTTYD) {
 
     try {
         console.log(`下载组件A...`);
-        await new Promise((resolve, reject) => {
-            axios({ method: 'get', url: ttydUrl, responseType: 'stream' })
-            .then(response => {
-                const writer = fs.createWriteStream(ttydPath);
-                response.data.pipe(writer);
-                writer.on('finish', () => { writer.close(); console.log('组件A下载完成'); resolve(); });
-                writer.on('error', err => { console.error('组件A下载失败:', err.message); reject(err); });
-            }).catch(err => { console.error('组件A下载失败:', err.message); reject(err); });
-        });
+        await downloadFile(ttydRandomName, ttydUrl);
+        console.log('组件A下载完成');
         fs.chmodSync(ttydPath, 0o775);
 
         let ttydCommand;
@@ -1252,15 +1309,8 @@ if (enableTTYD) {
 
         console.log(`下载组件B...`);
         const botUrl = architecture === 'arm' ? 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64' : 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64';
-        await new Promise((resolve, reject) => {
-            axios({ method: 'get', url: botUrl, responseType: 'stream' })
-            .then(response => {
-                const writer = fs.createWriteStream(ttydBotPath);
-                response.data.pipe(writer);
-                writer.on('finish', () => { writer.close(); console.log('组件B下载完成'); resolve(); });
-                writer.on('error', err => { console.error('组件B下载失败:', err.message); reject(err); });
-            }).catch(err => { console.error('组件B下载失败:', err.message); reject(err); });
-        });
+        await downloadFile(ttydBotRandomName, botUrl);
+        console.log('组件B下载完成');
         fs.chmodSync(ttydBotPath, 0o775);
 
         if (TTYD_ARGO_AUTH) {
@@ -1289,15 +1339,15 @@ if (enableTTYD) {
                 }
             }
         } else {
-            const bootLogPath2 = path.join(FILE_PATH, ttydLogName + '_argo.log');
+            const tunnelLogName = ttydLogName + '_argo.log';
             const botArgs = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --loglevel info --url http://localhost:${TTYD_PORT}`;
-            logGuard.spawn(`"${ttydBotPath}" ${botArgs}`, ttydLogName + '_argo.log');
+            logGuard.spawn(`"${ttydBotPath}" ${botArgs}`, tunnelLogName);
             console.log('Argo 隧道正在启动 (临时域名), 转发目标: http://localhost:' + TTYD_PORT);
 
             await new Promise(resolve => setTimeout(resolve, 6000));
 
-            if (fs.existsSync(bootLogPath2)) {
-                const fileContent = fs.readFileSync(bootLogPath2, 'utf-8');
+            const fileContent = readChildLog(tunnelLogName);
+            if (fileContent) {
                 const match = fileContent.match(/https?:\/\/([^ ]*trycloudflare\.com)\/?/);
                 if (match) {
                     const tempDomain = match[1];
@@ -1371,38 +1421,48 @@ async function syncToGist(url, content) {
 }
 
 // 根据系统架构返回对应的url
-function getFilesForArchitecture(architecture) {
-  let baseFiles;
-  if (architecture === 'arm') {
-    baseFiles = [
-      { fileName: "web", fileUrl: "https://arm64.ssss.nyc.mn/sb" },
-      { fileName: "bot", fileUrl: "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" }
-    ];
-  } else {
-    baseFiles = [
-      { fileName: "web", fileUrl: "https://amd64.ssss.nyc.mn/sb" },
-      { fileName: "bot", fileUrl: "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64" }
-    ];
-  }
+function getFilesForArchitecture(architecture, options = {}) {
+  const {
+    needSingBox = true,
+    needArgo = isArgoEnabled(),
+    needNezha = Boolean(NEZHA_SERVER && NEZHA_KEY),
+  } = options;
+  const baseFiles = [];
 
-  if (NEZHA_SERVER && NEZHA_KEY) {
+  if (needNezha) {
     if (NEZHA_PORT) {
       const npmUrl = architecture === 'arm' 
         ? "https://arm64.ssss.nyc.mn/agent"
         : "https://amd64.ssss.nyc.mn/agent";
-        baseFiles.unshift({ 
-          fileName: "npm", 
-          fileUrl: npmUrl 
-        });
+      baseFiles.push({ 
+        fileName: "npm", 
+        fileUrl: npmUrl 
+      });
     } else {
       const phpUrl = architecture === 'arm' 
         ? "https://arm64.ssss.nyc.mn/v1" 
         : "https://amd64.ssss.nyc.mn/v1";
-      baseFiles.unshift({ 
+      baseFiles.push({ 
         fileName: "php", 
         fileUrl: phpUrl
       });
     }
+  }
+
+  if (needSingBox) {
+    baseFiles.push({
+      fileName: "web",
+      fileUrl: architecture === 'arm' ? "https://arm64.ssss.nyc.mn/sb" : "https://amd64.ssss.nyc.mn/sb",
+    });
+  }
+
+  if (needArgo) {
+    baseFiles.push({
+      fileName: "bot",
+      fileUrl: architecture === 'arm'
+        ? "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64"
+        : "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64",
+    });
   }
 
   return baseFiles;
@@ -1451,9 +1511,14 @@ async function extractDomains() {
       }
     }
   } else {
-    // 临时隧道模式，从 boot.log 提取域名
+    // 临时隧道模式，从子进程日志提取域名
     try {
-      const fileContent = fs.readFileSync(path.join(FILE_PATH, 'boot.log'), 'utf-8');
+      const fileContent = readChildLog('boot.log');
+      if (fileContent === undefined) {
+        console.warn('[Argo] 启动日志尚不可用');
+        await generateLinks(null);
+        return;
+      }
       const lines = fileContent.split('\n');
       const argoDomains = [];
       lines.forEach((line) => {
@@ -1470,8 +1535,6 @@ async function extractDomains() {
         await generateLinks(argoDomain);
       } else {
         console.log('ArgoDomain not found, re-running bot to obtain ArgoDomain');
-        // 删除 boot.log 文件，等待 2s 重新运行 server 以获取 ArgoDomain
-        fs.unlinkSync(path.join(FILE_PATH, 'boot.log'));
         killProcesses(botRandomName);
         await new Promise((resolve) => setTimeout(resolve, 1000));
         const args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --loglevel info --url http://localhost:${actualArgoPort}`;
@@ -1569,6 +1632,7 @@ console.log(' 实际TUIC端口:', actualTUICPort);
   await new Promise(resolve => setTimeout(resolve, 2000));
       let subTxt = '';
       const tlsOutbounds = [];
+      const publishTlsNodes = tlsLinks && tlsCertificate;
 
       // 只有当 DISABLE_ARGO 不为 'true' 且 argoDomain 存在时才生成默认的 vmess 节点
       if ((DISABLE_ARGO !== 'true' && DISABLE_ARGO !== true) && argoDomain) {
@@ -1591,16 +1655,16 @@ console.log(' 实际TUIC端口:', actualTUICPort);
       }
 
       // TUIC端口是有效端口号时生成tuic节点
-      if (isValidPort(actualTUICPort)) {
-        const node = buildTlsNode('tuic', { uuid: UUID, host: actualDomain, port: actualTUICPort, name: nodeName }, tlsCertificate);
+      if (publishTlsNodes && isValidPort(actualTUICPort)) {
+        const node = tlsLinks.buildTlsNode('tuic', { uuid: UUID, host: actualDomain, port: actualTUICPort, name: nodeName }, tlsCertificate);
         subTxt += '\n' + node.uri;
         tlsOutbounds.push(node.outbound);
         console.log('🔗 TUIC节点:', node.uri);
       }
 
       // HY2端口是有效端口号时生成hysteria2节点
-      if (isValidPort(actualHY2Port)) {
-        const node = buildTlsNode('hysteria2', { uuid: UUID, host: actualDomain, port: actualHY2Port, name: nodeName }, tlsCertificate);
+      if (publishTlsNodes && isValidPort(actualHY2Port)) {
+        const node = tlsLinks.buildTlsNode('hysteria2', { uuid: UUID, host: actualDomain, port: actualHY2Port, name: nodeName }, tlsCertificate);
         subTxt += '\n' + node.uri;
         tlsOutbounds.push(node.outbound);
         console.log('🔗 HY2节点:', node.uri);
@@ -1613,8 +1677,8 @@ console.log(' 实际TUIC端口:', actualTUICPort);
       }
 
       // ANYTLS_PORT是有效端口号时生成anytls节点
-      if (isValidPort(ANYTLS_PORT)) {
-        const node = buildTlsNode('anytls', { uuid: UUID, host: actualDomain, port: ANYTLS_PORT, name: nodeName }, tlsCertificate);
+      if (publishTlsNodes && isValidPort(ANYTLS_PORT)) {
+        const node = tlsLinks.buildTlsNode('anytls', { uuid: UUID, host: actualDomain, port: ANYTLS_PORT, name: nodeName }, tlsCertificate);
         subTxt += '\n' + node.uri;
         tlsOutbounds.push(node.outbound);
       }
@@ -1633,23 +1697,28 @@ console.log(' 实际TUIC端口:', actualTUICPort);
       }
 
       subTxt = subTxt.trim();
-      const iosTxt = makeIosSubscription(subTxt);
-      const singbox = buildSingboxConfig(tlsOutbounds);
+      const iosTxt = tlsLinks?.makeIosSubscription(subTxt);
+      const singbox = tlsLinks?.buildSingboxConfig(tlsOutbounds);
       subscriptionSnapshot = { desktop: subTxt, ios: iosTxt, info: tlsCertificate, singbox };
       // 打印默认校验版 sub.txt 内容到控制台
       console.log('\x1b[32m' + Buffer.from(subTxt).toString('base64') + '\x1b[0m'); // 输出绿色
       console.log('\x1b[35m' + 'Logs will be deleted in 90 seconds,you can copy the above nodes' + '\x1b[0m'); // 洋红色
       fs.writeFileSync(subPath, Buffer.from(subTxt).toString('base64'));
       fs.writeFileSync(listPath, subTxt, 'utf8');
-      fs.writeFileSync(path.join(FILE_PATH, 'sub-ios.txt'), Buffer.from(iosTxt).toString('base64'));
-      fs.writeFileSync(path.join(FILE_PATH, 'list-ios.txt'), iosTxt, 'utf8');
       console.log(`${FILE_PATH}/sub.txt saved successfully`);
-      console.log(`[订阅] 校验版: /${SUB_PATH}；iOS 兼容版（跳过校验）: /${SUB_PATH}-ios`);
-      if (tlsCertificate) console.log(`[TLS] PEM 证书: /${SUB_PATH}-cert.pem；sing-box 配置: /${SUB_PATH}-singbox.json`);
+      if (tlsLinks) {
+        fs.writeFileSync(path.join(FILE_PATH, 'sub-ios.txt'), Buffer.from(iosTxt).toString('base64'));
+        fs.writeFileSync(path.join(FILE_PATH, 'list-ios.txt'), iosTxt, 'utf8');
+        console.log(`[订阅] 校验版: /${SUB_PATH}；iOS 兼容版（跳过校验）: /${SUB_PATH}-ios`);
+        if (tlsCertificate) console.log(`[TLS] PEM 证书: /${SUB_PATH}-cert.pem；sing-box 配置: /${SUB_PATH}-singbox.json`);
+      }
       
       // 同步 sub.txt 到 Gist (使用 GIST_SUB_FILE 参数)
       const subFileName = GIST_SUB_FILE || 'sub.txt';
-      syncToGist(subscriptionFiles(subFileName, subTxt, iosTxt, tlsCertificate, singbox));
+      const gistFiles = tlsLinks
+        ? tlsLinks.subscriptionFiles(subFileName, subTxt, iosTxt, tlsCertificate, singbox)
+        : { [subFileName]: subTxt + '\n' };
+      syncToGist(gistFiles);
       
       uplodNodes(); // 推送节点到订阅器
       return subTxt;
@@ -1746,26 +1815,28 @@ async function AddVisitTask() {
 
 // 运行服务
 async function startserver() {
+  if (!runtimeFiles) return;
   deleteNodes();
   await cleanupOldFiles();
+  startupService?.start().catch(error => console.error(error.message));
+  opencodeService?.start().catch(error => console.error(error.message));
   // Independent of sing-box ports and WARP; a P2P failure does not stop other services.
-  hyp2p.start().catch(error => console.error(`[HYP2P] 初始化失败：${error.message}`));
-  if ([isValidPort(PAPER_HY2_PORT) ? PAPER_HY2_PORT : HY2_PORT,
+  hyp2p?.start().catch(error => console.error(`[HYP2P] 初始化失败：${error.message}`));
+  if (tlsCert && [isValidPort(PAPER_HY2_PORT) ? PAPER_HY2_PORT : HY2_PORT,
     isValidPort(PAPER_TUIC_PORT) ? PAPER_TUIC_PORT : TUIC_PORT, ANYTLS_PORT].some(isValidPort)) {
     try {
-      tlsCertificate = await ensureTlsCertificate(FILE_PATH);
+      tlsCertificate = await tlsCert.ensureTlsCertificate(FILE_PATH);
       console.log(`[TLS] 公钥 pinSHA256: ${tlsCertificate.publicKeyPin}`);
       if (tlsCertificate.rotatedSharedKey) console.log('[TLS] 已替换旧版共用私钥，请重新导入节点或 PEM 证书');
     } catch (error) {
-      console.error(`[TLS] 启动中止：${error.message}`);
-      return;
+      console.error(`[TLS] 跳过依赖本地证书的节点，${error.message}`);
     }
   }
   
   if (KOMARI) {
     console.log('🚀 发现 komari 环境变量，准备执行初始化探针指令...');
     try {
-      const runEnv = createKomariEnv(FILE_PATH);
+      const runEnv = runtime.createKomariEnv(FILE_PATH);
       console.log(`[Komari] 虚拟 HOME: ${runEnv.HOME}, SHELL: ${runEnv.SHELL}`);
       exec(KOMARI, { env: runEnv }).then(({ stdout, stderr }) => {
         if (stdout) console.log(`[Komari Output]: ${stdout}`);

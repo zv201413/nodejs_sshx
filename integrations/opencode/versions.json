@@ -1,0 +1,16 @@
+{
+  "opencode": "1.18.3",
+  "sdk": "1.19.5",
+  "source": "https://github.com/zv201413/docker-opencode",
+  "sha256": {
+    "scripts/install-telegram.mjs": "0f070894c9b8633ec97978242bb83633f8909528fb63a3d2af944dc9853ed23e",
+    "scripts/start-opencode.sh": "5e312095e772169a26644a254c85a8d7919209b264f834ed32d4aa4604299e60",
+    "telegram/api.mjs": "4ad043da4d66d7dae29ca380e66ca476aba5d87e5e5287d8ec5f57372f26b147",
+    "telegram/bot.mjs": "da055f4d465b3e8698276d86ce1364de76cd9296cca1e3c4da83649cd7494feb",
+    "telegram/config.mjs": "3ee13eb438a321c4f805eb04c21c9993c035e70a831814aa180b2c9e4748f2c7",
+    "telegram/output.mjs": "9d5afd5a8d98281469b1696e6a4ea06f95e6c09daf1a39220bf44d3c44c41636",
+    "telegram/plugin.mjs": "9f963334d942526c12f44d138bd0c59ca30ccd24feb99a2f6cb367b7a766f0a1",
+    "telegram/sdk.mjs": "7a9d61985e3e1669e8da9dcbc84e4f9adfed5e20593e4517c7058b4e7ca87923",
+    "telegram/state.mjs": "0600bc958811507af9e6bade0a6811c80658366ec10472d709affaf56f17f7b3"
+  }
+}

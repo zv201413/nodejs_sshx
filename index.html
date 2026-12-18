@@ -332,8 +332,19 @@ font-family: monospace;
 </div>
 <div class="section-label">网页终端</div>
 <div class="proto-grid">
-<div class="proto-item" id="item-ttyd"><label><input type="checkbox" id="cb-ttyd"> ttyd</label><span style="font-size:11px;color:var(--sub)">独立Argo隧道</span></div>
+<div class="proto-item" id="item-ttyd"><label><input type="checkbox" id="cb-ttyd" aria-controls="p-ttyd-argo-section" aria-expanded="false"> ttyd</label><span style="font-size:11px;color:var(--sub)">登录鉴权 / 独立隧道</span></div>
 <div class="proto-item" id="item-sshx"><label><input type="checkbox" id="cb-sshx"> SSHX</label><span style="font-size:11px;color:var(--sub)">sshx.io直连</span></div>
+</div>
+<div id="p-ttyd-argo-section" style="display:none">
+  <div class="section-label">ttyd 登录与隧道</div>
+  <div class="row"><label for="p-ttyd-credential">登录凭据</label><div class="input-with-btn"><input type="password" id="p-ttyd-credential" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="用户名:密码，或端口:用户名:密码"><button class="btn btn-sm" id="toggleTtydCredential" type="button" aria-controls="p-ttyd-credential" aria-pressed="false">显示</button></div></div>
+  <p class="tip">填写后，打开网页终端会要求账号密码登录。默认端口为 <code>7681</code>；也可用 <code>端口:用户名:密码</code> 指定端口。</p>
+  <div class="row"><label for="p-ttyd-argo-auth">独立隧道 Token</label><div class="input-with-btn"><input type="password" id="p-ttyd-argo-auth" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="固定隧道填 Token，留空使用临时隧道"><button class="btn btn-sm" id="toggleTtydToken" type="button" aria-controls="p-ttyd-argo-auth" aria-pressed="false">显示</button></div></div>
+  <p class="tip">固定隧道的 Cloudflare 服务目标填 <code>http://localhost:7681</code>；自定义端口时同步修改。此 Token 用于 ttyd，代理协议的 Argo Token 单独配置。</p>
+</div>
+<div class="row" id="da-ttyd-row" style="display:none">
+<label for="p-da-ttyd-credential">ttyd 登录凭据</label>
+<div class="input-with-btn"><input type="password" id="p-da-ttyd-credential" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="可选，端口:用户名:密码，默认端口 7879"><button class="btn btn-sm" id="toggleDaTtydCredential" type="button" aria-controls="p-da-ttyd-credential" aria-pressed="false">显示</button></div>
 </div>
 
 </section>
@@ -422,6 +433,33 @@ font-family: monospace;
 <p class="tip" id="agentCredentialsStatus" role="status" aria-live="polite" hidden></p>
 </div>
 <div class="config-panel" id="panel-runtime" role="tabpanel" aria-labelledby="tab-runtime" hidden>
+<div id="opencode-section">
+<div class="section-label">OpenCode 原生 Telegram Bot</div>
+<div class="row"><label for="p-oc-enable">启用 OpenCode + TG</label><input type="checkbox" id="p-oc-enable"></div>
+<p class="tip">首次启动自动安装 OpenCode 和原生插件，重启自动恢复。会话、模型配置和工作区保存在同一持久化目录。</p>
+<div id="opencode-fields" hidden>
+<div class="row"><label for="p-tg-token">Bot token</label><input type="password" id="p-tg-token" autocomplete="off" placeholder="BotFather 提供的 token"></div>
+<div class="row"><label for="p-tg-users">允许的用户 ID</label><input type="text" id="p-tg-users" placeholder="自己的数字 Telegram 用户 ID，多个用逗号分隔"></div>
+<div class="row"><label for="p-tg-chats">群组 ID（可选）</label><input type="text" id="p-tg-chats" placeholder="只使用私聊可留空"></div>
+<div class="row"><label for="p-oc-base-url">模型 API 地址</label><input type="text" id="p-oc-base-url" placeholder="OpenAI 兼容 API 的完整基础地址，包含 /v1"></div>
+<div class="row"><label for="p-oc-api-key">模型 API key</label><input type="password" id="p-oc-api-key" autocomplete="off" placeholder="供应商提供的 API key"></div>
+<div class="row"><label for="p-oc-model">模型 ID</label><input type="text" id="p-oc-model" placeholder="供应商支持的模型名称"></div>
+<div class="row"><label for="p-oc-data-dir">持久化目录</label><input type="text" id="p-oc-data-dir" value=".opencode-panel"></div>
+<div class="row"><label for="p-oc-port">内部服务端口</label><input type="number" id="p-oc-port" value="4097" min="1" max="65535"></div>
+<p class="tip">TG 使用出站长轮询，无需公网入站端口。复制配置前请在本地填写凭据；项目部署包不包含 Bot token 或模型 key。</p>
+</div>
+</div>
+<div id="startup-section">
+<div class="section-label">Startup command（可选）</div>
+<p class="tip">其他附加常驻服务可在此填写命令；OpenCode + TG 使用上方的统一安装配置。</p>
+<div class="row"><label for="p-startup-command">启动命令</label><textarea id="p-startup-command" rows="3" spellcheck="false" placeholder="例如 node other-service.js"></textarea></div>
+<div class="row"><label for="p-startup-home">HOME</label><input type="text" id="p-startup-home" placeholder="留空沿用 Komari 的虚拟 HOME"></div>
+<div class="row"><label for="p-startup-dir">工作目录</label><input type="text" id="p-startup-dir" placeholder="留空使用上述 HOME"></div>
+<div class="row"><label for="p-startup-env-file">环境配置文件</label><input type="text" id="p-startup-env-file" placeholder="可选 .env 路径，留空使用已有环境变量"></div>
+<p class="tip">也可指定现有脚本中的直接 export 声明；只读取变量，不执行脚本里的命令。</p>
+<div class="row"><label for="p-startup-restart">退出后重试</label><input type="checkbox" id="p-startup-restart" checked></div>
+<p class="tip">面板启动命令统一填 <code>npm install &amp;&amp; node index.js</code>。附加命令在前台运行，无需加 nohup 或 &amp;；输出写入 startup.log。</p>
+</div>
 <div id="warp-section">
 <div class="section-label">WARP 出站（可选）</div>
 <div class="row"><label>WARP 模式</label>
@@ -432,16 +470,6 @@ font-family: monospace;
 </select></div>
 <div class="row"><label>WARP 数据</label><textarea id="p-warp-data" rows="2" placeholder="支持多种格式：WireGuard配置 / API文本 / 中文标签&#10;自动转换为标准格式，留空则自动从API获取"></textarea></div>
 
-</div>
-<div id="p-ttyd-argo-section" style="display:none">
-  <div class="section-label">ttyd 独立 Argo 隧道</div>
-  <div class="row"><label>Argo Token</label><input type="text" id="p-ttyd-argo-auth" placeholder="留空则临时隧道"></div>
-  <div class="row"><label>认证 凭证</label><input type="text" id="p-ttyd-credential" placeholder="端口:用户名:密码"></div>
-</div>
-
-<div class="row" id="da-ttyd-row" style="display:none">
-<label>ttyd 终端凭证</label>
-<input type="text" id="p-da-ttyd-credential" placeholder="端口:用户名:密码 (如 7879:admin:123456)" style="width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:var(--input-bg);color:var(--ink);font-size:13px;">
 </div>
 </div>
 </div>
@@ -455,7 +483,7 @@ font-family: monospace;
 </div>
 <div id="p-deploy-guide">
 <p class="tip"><a href="https://github.com/zv201413/nodejs_sshx/raw/refs/heads/master/deploy/nodejs-sshx-pterodactyl.zip">下载翼龙 / KataBump 完整部署包</a>，上传后在服务器根目录解压。包内文件必须与 <code>application.properties</code> 放在同一级；部署包保留现有配置。</p>
-<p class="tip">手动上传时需包含 <code>index.js</code>、<code>log-limit.js</code>、<code>runtime-files.js</code>、<code>tls-cert.js</code>、<code>tls-links.js</code>、<code>hyp2p.js</code> 和 <code>package.json</code>；可上传 <code>index.html</code> 提供本机参数页面。</p>
+<p class="tip">手动上传时需包含 <code>index.js</code>、<code>log-limit.js</code>、<code>runtime-files.js</code>、<code>tls-cert.js</code>、<code>tls-links.js</code>、<code>hyp2p.js</code>、<code>startup-command.js</code>、<code>opencode-service.js</code>、<code>opencode-cli.js</code>、<code>integrations/opencode/</code> 和 <code>package.json</code>；可上传 <code>index.html</code> 提供本机参数页面。</p>
 </div>
 </aside>
 </div>
@@ -706,6 +734,19 @@ $('toggleAgentCommand').addEventListener('click', function() {
   this.textContent = show ? '隐藏' : '显示';
   this.setAttribute('aria-pressed', String(show));
 });
+[
+  ['toggleTtydCredential', 'p-ttyd-credential'],
+  ['toggleTtydToken', 'p-ttyd-argo-auth'],
+  ['toggleDaTtydCredential', 'p-da-ttyd-credential']
+].forEach(function(pair) {
+  $(pair[0]).addEventListener('click', function() {
+    var input = $(pair[1]);
+    var show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    this.textContent = show ? '隐藏' : '显示';
+    this.setAttribute('aria-pressed', String(show));
+  });
+});
 ['p-komari', 'p-gist-id', 'p-gist-token'].forEach(function(id) {
   $(id).addEventListener('change', renderPaper);
 });
@@ -834,8 +875,18 @@ renderPaper();
 });
 
 // DirectAdmin 模式复选框
+['p-tg-token', 'p-tg-users', 'p-tg-chats', 'p-oc-base-url', 'p-oc-api-key', 'p-oc-model', 'p-oc-data-dir', 'p-oc-port'].forEach(function(id) {
+  $(id).addEventListener('input', renderPaper);
+});
+$('p-oc-enable').addEventListener('change', renderPaper);
+['p-startup-command', 'p-startup-home', 'p-startup-dir', 'p-startup-env-file'].forEach(function(id) {
+  $(id).addEventListener('input', renderPaper);
+});
+$('p-startup-restart').addEventListener('change', renderPaper);
 $('p-directadmin-mode').addEventListener('change', function() {
   var isDA = this.checked;
+  $('opencode-section').hidden = isDA;
+  $('startup-section').hidden = isDA;
   $('tls-sub-tip').hidden = isDA;
   $('tab-agent').disabled = isDA;
   if (isDA && $('tab-agent').getAttribute('aria-selected') === 'true') selectConfigTab($('tab-gist'), false);
@@ -869,8 +920,6 @@ $('p-directadmin-mode').addEventListener('change', function() {
   $('p-argo-domain').style.opacity = '1';
   $('p-argo-token').disabled = false;
   $('p-argo-token').style.opacity = '1';
-  // ttyd 配置部分保持可用
-  $('p-ttyd-argo-section').style.opacity = isDA ? '1' : '';
   renderPaper();
 });
 
@@ -950,8 +999,11 @@ function preprocessWarpData(raw) {
 }
 
 function renderPaper() {
+var ocActive = $('p-oc-enable').checked && !$('p-directadmin-mode').checked;
+$('opencode-fields').hidden = !ocActive;
 var hyp2pError = syncHyp2pControls();
 $('p-ttyd-argo-section').style.display = $('cb-ttyd').checked && !$('p-directadmin-mode').checked ? '' : 'none';
+$('cb-ttyd').setAttribute('aria-expanded', String($('cb-ttyd').checked && !$('p-directadmin-mode').checked));
 var gistId = $('p-gist-id').value.trim();
 var ghToken = $('p-gist-token').value.trim();
 var invalidGistCredential = isAgentCredential({ id: gistId, password: ghToken });
@@ -1000,6 +1052,18 @@ if (hyp2pError) {
   return;
 }
 var parts = [kv('log-max-mb', getLogMaxMB())];
+parts.push(kv('oc-enable', ocActive ? 'true' : 'false'));
+if (ocActive) {
+  var missingOC = ['p-tg-token', 'p-tg-users', 'p-oc-base-url', 'p-oc-api-key', 'p-oc-model'].some(function(id) { return !$(id).value.trim(); });
+  if (missingOC || !/^\d+(?:[\s,]+\d+)*$/.test($('p-tg-users').value.trim())) {
+    $('p-output').value = '⚠️ 请填写 Bot token、数字用户 ID、模型 API 地址、API key 和模型 ID';
+    return;
+  }
+  ['tg-token', 'tg-users', 'tg-chats', 'oc-base-url', 'oc-api-key', 'oc-model', 'oc-data-dir', 'oc-port'].forEach(function(key) {
+    var value = $('p-' + key).value.trim();
+    if (value) parts.push(kv(key, value));
+  });
+}
 parts.push(kv('hyp2p-enable', $('cb-hyp2p').checked ? 'true' : 'false'));
 if ($('cb-hyp2p').checked) {
   parts.push(kv('hyp2p-auth', $('p-hyp2p-auth').value));
@@ -1064,6 +1128,17 @@ var warpData = $('p-warp-data').value.trim();
 
 var komari = $('p-komari').value.trim();
 if (komari) parts.push(kv('komari', komari));
+
+var startupCommand = $('p-startup-command').value.trim();
+parts.push(kv('startup-enable', startupCommand ? 'true' : 'false'));
+if (startupCommand) {
+  parts.push(kv('startup-command', startupCommand));
+  ['home', 'dir', 'env-file'].forEach(function(key) {
+    var value = $('p-startup-' + key).value.trim();
+    if (value) parts.push(kv('startup-' + key, value));
+  });
+  parts.push(kv('startup-autorestart', $('p-startup-restart').checked ? 'true' : 'false'));
+}
 
 if (name) {
 parts.push(kv('gist-sshx-file', 'sshx_' + name + '.txt'));

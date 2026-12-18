@@ -21,6 +21,7 @@ codered/
 
 # 4. 系统垃圾与临时文件
 node_modules/
+.opencode-panel/
 .env
 *.log
 *.tmp

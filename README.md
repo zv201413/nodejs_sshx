@@ -7,7 +7,7 @@
 | 🖥️ DirectAdmin | [DirectAdmin 部署教程](README_DirectAdmin.md) | Node.js，ttyd可选 |
 | 🐲 翼龙面板 (Pterodactyl) | [翼龙面板部署教程](./README_Pterodactyl.md) | 支持 sing-box、ttyd、SSHX、WARP |
 
-翼龙 / KataBump 推荐下载 [完整部署包](deploy/nodejs-sshx-pterodactyl.zip)，上传并在服务器根目录解压，保留现有 `application.properties`。仅上传 `index.js` 会缺少本地辅助模块；npm install 不会补齐这些项目文件。
+翼龙 / KataBump 推荐下载 [完整部署包](deploy/nodejs-sshx-pterodactyl.zip)，上传并在服务器根目录解压，保留现有 `application.properties`。漏传辅助模块时，程序会提示并继续启动可用功能。
 
 ---
 
@@ -30,6 +30,34 @@
 翼龙面板现已原生支持 **Komari** / 哪吒监控探针。在参数面板中填入命令即可，无需额外转换工具。详见 [翼龙面板部署教程 - 探针集成](./README_Pterodactyl.md#探针集成komari--哪吒监控)。
 
 探针命令会自动使用虚拟 HOME，优先 `/www/home`，不可写或与 `/etc/passwd` 匹配时回退到运行目录下的 `komari-home`，避开 CodeRed 等容器用户的 `nologin` shell。环境只注入探针子进程，主程序 HOME 保持原值。
+
+## ttyd 登录鉴权与隧道
+
+在配置生成器的 **「协议与端口 → 网页终端」** 勾选 ttyd，登录凭据和独立隧道 Token 会直接在勾选框下方展开。填写 `用户名:密码` 可启用账号密码鉴权，默认端口为 **7681**；也支持 `端口:用户名:密码`。凭据和 Token 默认遮挡，可点击「显示」查看。
+
+固定域名终端填写这里的 **独立隧道 Token**，并在 Cloudflare 将服务目标设为 `http://localhost:7681`；自定义端口时同步修改。Token 留空则使用临时 `trycloudflare.com` 域名。ttyd 与 VLESS / VMess 的 Argo 配置相互独立，8001 默认是代理协议端口。
+
+```text
+install=paper-ttyd="true" ttyd-credential="7681:你的用户名:你的密码" ttyd-argo-auth="你的隧道Token"
+```
+
+登录凭据沿用 `ttyd-credential` 参数或 `TTYD_CREDENTIAL` 环境变量，启动时传给 ttyd 的 `-c` 参数。DirectAdmin 的登录凭据也移到同一处「网页终端」，默认端口为 **7879**。
+
+## OpenCode 原生 Telegram Bot：统一安装与管理
+
+现在可由 nodejs-sshx **自动安装并管理 OpenCode + docker-opencode 原生 TG 插件**。在包内参数页面的「运行设置 → OpenCode 原生 Telegram Bot」勾选启用，填写 Bot token、数字用户 ID、模型 API 地址、API key 和模型 ID，生成的配置统一写入 `application.properties`。
+
+翼龙 Startup command 保持：
+
+```bash
+npm install && node index.js
+```
+
+运行时、插件、模型配置、会话数据库、TG state 和工作区使用服务器根目录下的 `.opencode-panel/`，由翼龙当前运行用户创建。首次安装需要 Node.js 22 和外网依赖下载，后续重启复用安装及数据。完整包已携带插件，不依赖旧的 OpenCode 安装、登录用户 PATH、Komari HOME 或手工 watchdog。
+
+重启后直接给 Bot 发 `/status` 验证；工具权限和追问通过原生 TG 按钮处理，输出文件可用 `/get` 取回。终端可用 `npm run opencode` 进入同一工作区；日志默认 `.npm/opencode.log`。部署、参数、数据布局和验收见 [完整融合部署文档](docs/opencode-telegram.md)。
+
+「运行设置 → Startup command」仍可管理其他附加常驻服务；OpenCode 使用上述专用配置，由程序负责首次安装、原生插件初始化、退出后重试和停止清理。
 
 ## Hysteria2 P2P 打洞
 
@@ -86,13 +114,13 @@ hysteria client -c client.example.yaml
 
 翼龙模式的组件文件登记在运行目录下的 `.runtime-files.json`。每次重启会先停止并删除上一轮登记的随机名称组件和相关日志，再下载本轮组件；中断的下载也会登记。旧版本遗留的六位随机文件按 sing-box、cloudflared、哪吒和 ttyd 的内容特征识别清理，其他文件保留。
 
-页面上方集中放置协议与连接设置，下方「配置与部署」通过 **Gist 同步 / 附加探针 / 运行设置**页签切换配置，右侧实时生成命令；WARP 与终端凭证位于「运行设置」。
+页面上方集中放置协议与连接设置，ttyd 登录凭据和独立隧道 Token 位于「协议与端口 → 网页终端」。下方「配置与部署」通过 **Gist 同步 / 附加探针 / 运行设置**页签切换配置，右侧实时生成命令；WARP 位于「运行设置」。
 
-部署更新时，翼龙模式需同时上传 `index.js`、`hyp2p.js`、`log-limit.js`、`runtime-files.js`、`tls-cert.js`、`tls-links.js`、`package.json` 和 `application.properties`；DirectAdmin 模式需上传 `directadmin.js`、`log-limit.js`、`package.json` 和 `application.properties`。
+翼龙模式使用完整部署包更新。DirectAdmin 模式上传 `directadmin.js`、`log-limit.js`、`package.json` 和 `application.properties`。
 
 ## 自签证书校验与 iOS 兼容订阅
 
-Hysteria2、TUIC、AnyTLS 默认生成带 `pinSHA256` 的校验版节点，公钥 SHA256 使用标准 base64 并正确 URL 编码；默认链接关闭跳过验证。首次生成独立的 ECC P-256 自签证书，SAN 包含 `www.bing.com` 和 `bing.com`，后续启动复用证书和私钥。旧证书缺少 SAN 或即将过期时保留私钥重新签发，公钥 pin 保持不变，使用 PEM 或整证书指纹的客户端需更新证书；旧版内置的共用私钥会一次性替换，需要重新导入节点。首次生成或重新签发需要 **OpenSSL ≥1.1.1**，失败时中止核心启动并报告错误。
+Hysteria2、TUIC、AnyTLS 默认生成带 `pinSHA256` 的校验版节点，公钥 SHA256 使用标准 base64 并正确 URL 编码；默认链接关闭跳过验证。首次生成独立的 ECC P-256 自签证书，SAN 包含 `www.bing.com` 和 `bing.com`，后续启动复用证书和私钥。旧证书缺少 SAN 或即将过期时保留私钥重新签发，公钥 pin 保持不变，使用 PEM 或整证书指纹的客户端需更新证书；旧版内置的共用私钥会一次性替换，需要重新导入节点。首次生成或重新签发需要 **OpenSSL ≥1.1.1**。证书初始化失败时，程序提示错误并跳过依赖该证书的节点。
 
 默认订阅地址（自定义 `SUB_PATH` 时替换 `sub` 前缀）：
 

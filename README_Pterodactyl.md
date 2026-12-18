@@ -11,14 +11,22 @@
 
 2. 推荐下载 [翼龙 / KataBump 完整部署包](deploy/nodejs-sshx-pterodactyl.zip)，上传并在面板根目录解压。压缩包中的文件不带外层目录，须与 `application.properties` 放在同一级；不包含配置文件，更新时保留现有配置。
 
-   手动上传需包含 `index.js`、`hyp2p.js`、`log-limit.js`、`runtime-files.js`、`tls-cert.js`、`tls-links.js`、`package.json`，并在同目录保留或创建 `application.properties`。可同时上传 `index.html` 提供参数页面。**只上传 `index.js` 会报本地模块缺失，npm install 不会下载这些项目文件。**
+   手动上传时，保留部署包的目录结构，让 `index.js`、`package.json` 和 `application.properties` 放在同一级。`npm install` 只安装 npm 依赖，项目里的辅助模块需要随包上传。
 
-3. 启动或重启翼龙面板，程序会自动读取配置
+3. 主服务使用 Node.js 20 或更新的镜像，启用 OpenCode 原生 TG 插件时使用 Node.js 22 或更新的镜像。面板启动命令填 `npm install && node index.js`，重启时程序会自动读取配置。
 
 4. 复制节点即可使用，如配置了 Gist 也会自动推送
 
+辅助文件缺失时，控制台会提示并继续启动可用功能。缺 `log-limit.js` 时日志输出到控制台。缺 `tls-cert.js` 时跳过依赖本地证书的节点及 Hysteria2 P2P。缺 `tls-links.js` 时保留基础订阅 `/<SUB_PATH>`，缺 `hyp2p.js` 时跳过 P2P。缺 `runtime-files.js` 时只启动 HTTP 服务。
+
 ---
 
+
+## OpenCode 原生 TG 一体部署
+
+在包内 `index.html` 的「运行设置 → OpenCode 原生 Telegram Bot」启用并填写 Bot、用户 ID 和模型 API 配置；配置统一写入 `application.properties`。面板继续使用 `npm install && node index.js`。程序以翼龙当前 UID 自动安装固定版本 OpenCode 和原生 TG 插件，并在持久化目录管理模型、会话、TG state 和工作区。
+
+完整包携带 `integrations/opencode/`。首次部署无需通过探针安装 OpenCode，也不读取旧 watchdog 的凭据。重启后发 `/status` 验证，详见 [融合部署文档](docs/opencode-telegram.md)。
 
 ## 自签证书与订阅
 
